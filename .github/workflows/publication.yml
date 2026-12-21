@@ -1,0 +1,53 @@
+name: Publication npm
+# Publie @logposeops/cli sur npm quand la version de package.json n'y est pas encore, avec la provenance.
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - package.json
+  workflow_dispatch: null
+permissions:
+  contents: read
+concurrency:
+  group: publication-npm
+  cancel-in-progress: false
+jobs:
+  publier:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          registry-url: https://registry.npmjs.org
+      - name: Version à publier
+        id: version
+        run: |
+          set -euo pipefail
+          name=$(node -p "require('./package.json').name")
+          version=$(node -p "require('./package.json').version")
+          test "$(node bin/lpo.mjs --version)" = "$version" || { echo "lpo --version ne rend pas $version"; exit 1; }
+          if npm view "${name}@${version}" version >/dev/null 2>&1; then
+            echo "${name}@${version} est déjà publié."
+            echo "publier=non" >> "$GITHUB_OUTPUT"
+          else
+            echo "publier=oui" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Publication
+        if: steps.version.outputs.publier == 'oui'
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${NODE_AUTH_TOKEN}" ]; then
+            echo "::warning::Secret NPM_TOKEN absent de ce dépôt : rien n'est publié."
+            exit 0
+          fi
+          npm publish --provenance --access public
