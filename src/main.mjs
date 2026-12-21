@@ -197,10 +197,23 @@ async function devicePost(fetchImpl, api, path, body) {
 
 /** Ouvre une adresse dans le navigateur du poste ; un échec est silencieux (l'adresse est déjà affichée). */
 export function openBrowser(url) {
-  const [cmd, args] = process.platform === 'darwin' ? ['open', [url]]
-    : process.platform === 'win32' ? ['cmd', ['/c', 'start', '""', url]] : ['xdg-open', [url]];
-  try { spawn(cmd, args, { stdio: 'ignore', detached: true }).on('error', () => {}).unref(); } catch { /* adresse affichée */ }
+  const command = browserCommand(url);
+  if (!command) return;
+  try { spawn(command[0], command[1], { stdio: 'ignore', detached: true }).on('error', () => {}).unref(); } catch { /* adresse affichée */ }
 }
+
+/** Commande d'ouverture : http(s) seulement, et jamais par un interpréteur (sous Windows, `cmd` lirait `&` et `|`). */
+export function browserCommand(url, platform = process.platform) {
+  let parsed;
+  try { parsed = new URL(url); } catch { return undefined; }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return undefined;
+  const href = parsed.href;
+  return platform === 'darwin' ? ['open', [href]]
+    : platform === 'win32' ? ['rundll32', ['url.dll,FileProtocolHandler', href]] : ['xdg-open', [href]];
+}
+
+/** Texte venu du serveur ou d'une application : sans caractère de contrôle (séquences du terminal) ; tabulation et saut de ligne gardés. */
+export const safeText = (s) => String(s).replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, '');
 
 /** Nom du poste montré dans la console (« CLI <poste> ») ; l'API le nettoie de toute façon. */
 const clientName = () => (hostname().replace(/[^\p{L}\p{N} ._()@-]/gu, '').slice(0, 60) || 'lpo');
@@ -283,7 +296,7 @@ export function sinceOf(raw, now = Date.now(), flag = '--since') {
   if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?(Z|[+-]\d{2}:\d{2})$/.test(raw) && Number.isFinite(Date.parse(raw))) return raw;
   throw new CliError(`${flag} : 15m, 2h, 1d ou une date ISO 8601 avec fuseau, pas ${raw}.`, EXIT.usage);
 }
-const logLine = (e) => `${e.timestamp.replace('T', ' ').slice(0, 19)}  ${e.component}  ${e.level.toUpperCase().padEnd(5)}  ${e.message}`;
+const logLine = (e) => `${safeText(e.timestamp.replace('T', ' ').slice(0, 19))}  ${safeText(e.component)}  ${safeText(e.level.toUpperCase().padEnd(5))}  ${safeText(e.message)}`;
 const entryKey = (e) => `${e.timestamp}|${e.pod}|${e.container}|${e.message}`;
 
 /** Écriture : une clé d'idempotence par commande ; rejouée telle quelle, l'API ne refait rien deux fois. */
@@ -779,7 +792,7 @@ async function upCommand({ flags, env, out, err, fetchImpl, cwd, sleep, signal, 
     if (!b) return stopped(build);
     build = b;
     if (b.logs) {
-      if (!json) b.logs.lines.forEach((l) => out(l));
+      if (!json) b.logs.lines.forEach((l) => out(safeText(l)));
       since = Math.max(since, Number(b.logs.next) || 0);
     }
     if (b.status !== 'queued' && b.status !== 'running') break;
