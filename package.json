@@ -1,0 +1,13 @@
+{
+  "name": "@logposeops/cli",
+  "version": "0.8.0",
+  "description": "CLI de logposeOps : piloter projets, déploiements et variables depuis le terminal ou la CI.",
+  "type": "module",
+  "bin": { "lpo": "bin/lpo.mjs" },
+  "files": ["bin", "src"],
+  "engines": { "node": ">=22" },
+  "license": "MIT",
+  "homepage": "https://logposeops.com/docs",
+  "repository": { "type": "git", "url": "git+https://github.com/khi-lab/lpo.git" },
+  "publishConfig": { "access": "public", "provenance": true }
+}
