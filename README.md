@@ -53,6 +53,11 @@ lpo rollback --service api --reason "régression du tri"   # ouvre une PR d'infr
 ```
 
 La valeur d'une variable n'est jamais répétée en sortie, même non secrète : elle peut finir dans un journal de CI.
+
+Environnement visé : `--environment dev|prod`, sinon celui de la liaison, sinon celui de l'instance. Il est envoyé à chaque
+appel de `vars`, `run`, `redeploy`, `restart` et `domain`, et nommé dans la confirmation. `logs` ne lit que l'environnement
+de l'instance ; `rollback` et `up` n'agissent que sur le développement. Une autre cible est refusée, sans rien changer.
+
 Sans `--service`, `redeploy` et `restart` visent le seul service du projet, ou demandent lequel.
 
 Envoyer un dossier et le déployer, sans commit ni dépôt relié :
