@@ -9,7 +9,7 @@ import { homedir, hostname } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { pack, PackError } from './pack.mjs';
 
-export const VERSION = '0.8.0';
+export const VERSION = '0.8.1';
 export const DEFAULT_API = 'https://logposeops.com';
 const TOKEN = /^lpo_[A-Za-z0-9_-]{43}$/;
 /** Codes de sortie : 0 réussi, 1 erreur, 2 mauvais usage, 4 authentification (comme gh). */
@@ -285,7 +285,26 @@ async function targetOf(env, flags, cwd, fetchImpl) {
   const link = linkOf(config, cwd);
   if (!link) throw new CliError('Aucun projet relié à ce dossier : lpo link <projet>, ou --project <id>.', EXIT.usage);
   const { api, token } = await credentials(env, flags, link.api);
-  return { api, token, projectId: link.projectId, environment: flags.environment || link.environment };
+  // L'environnement d'une liaison est vérifié à la liaison ; celui de la ligne de commande l'est ici.
+  const environment = flags.environment ? (await environmentFor(fetchImpl, api, token, flags.environment)).name : link.environment;
+  return { api, token, projectId: link.projectId, environment };
+}
+
+const ENV_LABEL = { dev: 'Développement', prod: 'Production' };
+const envLabel = (name) => ENV_LABEL[name] ?? name;
+/** Chemin d'API avec l'environnement visé, toujours explicite : sans lui, l'instance agit sur le sien. */
+const inEnv = (t, path) => `${path}${path.includes('?') ? '&' : '?'}environment=${encodeURIComponent(t.environment)}`;
+/** Garde-fou : une réponse qui nomme un autre environnement que celui demandé est une erreur, jamais un succès. */
+function sameEnv(t, data) {
+  const got = typeof data?.environment === 'string' ? data.environment : undefined;
+  if (got && got !== t.environment)
+    throw new CliError(`L'instance a répondu pour ${envLabel(got)} au lieu de ${envLabel(t.environment)} : vérifiez ${envLabel(got)} dans la console.`);
+  return data;
+}
+/** Commandes dont l'API ne sait viser qu'un environnement : refus net pour un autre, jamais de repli silencieux. */
+function onlyIn(t, name, what) {
+  if (t.environment !== name)
+    throw new CliError(`${what} : seulement pour ${envLabel(name)} sur ${t.api}, pas pour ${envLabel(t.environment)} ; rien n'a été fait. Visez-le avec --environment ${name}, ou passez par la console.`, EXIT.usage);
 }
 
 const SERVICE = /^[a-z0-9][a-z0-9-]{0,62}$/;
@@ -429,6 +448,7 @@ const COMMANDS = {
     if (flags.service && !SERVICE.test(flags.service)) throw new CliError(`Nom de service invalide : ${flags.service}.`, EXIT.usage);
     if (flags.limit !== undefined && !(/^\d{1,4}$/.test(flags.limit) && +flags.limit >= 1 && +flags.limit <= 1000)) throw new CliError('--limit : entier de 1 à 1000.', EXIT.usage);
     const t = await targetOf(env, flags, cwd, fetchImpl);
+    onlyIn(t, (await environmentFor(fetchImpl, t.api, t.token)).name, 'Journaux');
     const read = (since) => {
       const q = new URLSearchParams();
       if (flags.service) q.set('component', flags.service);
@@ -469,9 +489,9 @@ const COMMANDS = {
       const name = sub === 'set' && eq > 0 ? assignment.slice(0, eq) : assignment;
       if (!VARIABLE.test(name)) throw new CliError(`Nom de variable invalide : ${name} (lettres, chiffres et _, sans commencer par un chiffre).`, EXIT.usage);
       const t = await targetOf(env, flags, cwd, fetchImpl);
-      const scope = flags.service ?? null, where = scope ? `service ${scope}` : 'variables partagées';
+      const scope = flags.service ?? null, where = `${scope ? `service ${scope}` : 'variables partagées'}, ${envLabel(t.environment)}`;
       if (sub === 'unset') {
-        await write(fetchImpl, t, 'DELETE', `/api/v1/projects/${t.projectId}/variables/${name}`, { serviceName: scope });
+        sameEnv(t, await write(fetchImpl, t, 'DELETE', inEnv(t, `/api/v1/projects/${t.projectId}/variables/${name}`), { serviceName: scope }));
         return out(`Variable ${name} supprimée (${t.projectId}, ${where}).`);
       }
       let value;
@@ -479,18 +499,18 @@ const COMMANDS = {
       else if (flags.secret) value = await readStdin(stdin);
       else throw new CliError('Usage : lpo vars set NOM=valeur, ou lpo vars set NOM --secret avec la valeur sur l\'entrée standard.', EXIT.usage);
       if (!value) throw new CliError('Valeur vide.', EXIT.usage);
-      await write(fetchImpl, t, 'PUT', `/api/v1/projects/${t.projectId}/variables/${name}`, { serviceName: scope, value, sensitive: Boolean(flags.secret) });
+      sameEnv(t, await write(fetchImpl, t, 'PUT', inEnv(t, `/api/v1/projects/${t.projectId}/variables/${name}`), { serviceName: scope, value, sensitive: Boolean(flags.secret) }));
       // La valeur n'est jamais répétée en sortie, secrète ou non : elle peut finir dans un journal de CI.
       return out(`Variable ${name} enregistrée (${t.projectId}, ${where}${flags.secret ? ', secrète' : ''}). Redéployez pour l'appliquer.`);
     }
     if (sub) throw new CliError(`Sous-commande inconnue : vars ${sub}. Voir lpo --help.`, EXIT.usage);
     const t = await targetOf(env, flags, cwd, fetchImpl);
-    const v = await call(fetchImpl, t.api, t.token, 'GET', `/api/v1/projects/${t.projectId}/variables`);
-    if (!v.available) throw new CliError('Variables à connecter : leur source n\'est pas branchée sur cette instance.');
+    const v = sameEnv(t, await call(fetchImpl, t.api, t.token, 'GET', inEnv(t, `/api/v1/projects/${t.projectId}/variables`)));
+    if (!v.available) throw new CliError(`Variables de ${envLabel(t.environment)} non lisibles sur cette instance${v.message ? ` : ${v.message}` : '.'}`);
     const services = flags.service ? v.services.filter((s) => s.serviceName === flags.service) : v.services;
     if (flags.service && !services.length) throw new CliError(`Service inconnu dans ${t.projectId} : ${flags.service}.`);
     // Une valeur secrète n'est jamais rendue par l'API ; la CLI le dit au lieu d'afficher un vide.
-    if (flags.json) return out(JSON.stringify({ projectId: v.projectId, shared: v.shared, services }));
+    if (flags.json) return out(JSON.stringify({ projectId: v.projectId, environment: t.environment, shared: v.shared, services }));
     const block = (title, group) => {
       const vars = group?.variables ?? [];
       const width = Math.max(4, ...vars.map((x) => x.name.length));
@@ -509,12 +529,14 @@ const COMMANDS = {
     const reason = (flags.reason ?? '').trim();
     if (reason.length < 3 || reason.length > 500) throw new CliError('--reason : motif de 3 à 500 caractères, inscrit au journal et dans la PR.', EXIT.usage);
     const t = await targetOf(env, flags, cwd, fetchImpl);
+    // L'API n'ouvre de retour arrière que sur le développement ; la production passe par la console.
+    onlyIn(t, 'dev', 'Retour arrière');
     const d = await call(fetchImpl, t.api, t.token, 'GET', `/api/v1/projects/${t.projectId}/deployments`);
     const svc = d.services.find((s) => s.serviceName === flags.service);
     if (!svc) throw new CliError(`Service inconnu dans ${t.projectId} : ${flags.service}.`);
     if (!svc.previousDigest || !svc.currentDigest) throw new CliError('Pas d\'image précédente : ce service n\'a pas encore été livré deux fois.');
     const change = await write(fetchImpl, t, 'POST', `/api/v1/projects/${t.projectId}/services/${flags.service}/rollback`, { expectedCurrentDigest: svc.currentDigest, reason });
-    out(`Retour arrière de ${t.projectId}/${flags.service} vers ${svc.previousDigest.slice(0, 19)}… demandé.`);
+    out(`Retour arrière de ${t.projectId}/${flags.service} vers ${svc.previousDigest.slice(0, 19)}… demandé (${envLabel(t.environment)}).`);
     out(change.pullRequest?.url ? `PR d'infra : ${change.pullRequest.url}` : `PR d'infra en préparation (changement ${change.id}) ; elle apparaît dans la console.`);
   },
 
@@ -538,9 +560,9 @@ const COMMANDS = {
       if (!svc) throw new CliError(`Service inconnu dans ${t.projectId} : ${service}.`);
       if ((svc.publicAddresses ?? []).some((a) => a.hostname === hostname) || svc.technicalAddress === hostname)
         throw new CliError(`${hostname} est déjà une adresse de ${t.projectId}/${service}.`);
-      const change = await write(fetchImpl, t, 'POST', '/api/v1/config-changes',
+      const change = await write(fetchImpl, t, 'POST', inEnv(t, '/api/v1/config-changes'),
         { target: { type: 'project', projectId: t.projectId, serviceName: service }, kind: 'public_address', value: hostname, reason });
-      out(`Domaine ${hostname} demandé pour ${t.projectId}/${service}.`);
+      out(`Domaine ${hostname} demandé pour ${t.projectId}/${service} (${envLabel(t.environment)}).`);
       // Un client ne reçoit pas de PR : la modification suit son cours dans la console.
       out(change.pullRequest?.url ? `PR d'infra : ${change.pullRequest.url}` : `Modification enregistrée (${change.id}) ; son état se suit dans la console.`);
       return out(`Créez ensuite chez votre registraire un enregistrement CNAME de ${hostname} vers ${svc.technicalAddress ?? "l'adresse technique du service"}.`);
@@ -612,7 +634,7 @@ const COMMANDS = {
     const service = await serviceOf(fetchImpl, t, flags);
     let data;
     try {
-      data = await call(fetchImpl, t.api, t.token, 'GET', `/api/v1/projects/${t.projectId}/services/${service}/environment`);
+      data = sameEnv(t, await call(fetchImpl, t.api, t.token, 'GET', inEnv(t, `/api/v1/projects/${t.projectId}/services/${service}/environment`)));
     } catch (e) {
       if (!(e instanceof CliError)) throw e;
       if (/\(token_required/.test(e.message)) throw new CliError('Les valeurs ne se lisent que par un jeton d\'API : lpo login, ou LPO_TOKEN.', EXIT.auth);
@@ -663,8 +685,8 @@ function runChild(command, env, cwd, spawnImpl) {
 async function serviceOperation({ flags, env, out, fetchImpl, cwd, sleep }, verb, label) {
   const t = await targetOf(env, flags, cwd, fetchImpl);
   const service = await serviceOf(fetchImpl, t, flags);
-  const op = await write(fetchImpl, t, 'POST', `/api/v1/projects/${t.projectId}/services/${service}/${verb}`);
-  out(`${label} de ${t.projectId}/${service} demandé (opération ${op.id}).`);
+  const op = await write(fetchImpl, t, 'POST', inEnv(t, `/api/v1/projects/${t.projectId}/services/${service}/${verb}`));
+  out(`${label} de ${t.projectId}/${service} demandé (${envLabel(t.environment)}, opération ${op.id}).`);
   if (flags.detach) return;
   await follow(fetchImpl, t, op, { out, sleep });
 }
@@ -759,6 +781,8 @@ async function upCommand({ flags, env, out, err, fetchImpl, cwd, sleep, signal, 
   const json = Boolean(flags.json);
   const say = json ? () => {} : out;
   const t = await targetOf(env, flags, cwd, fetchImpl);
+  // Une image envoyée se déploie toujours en développement : un autre environnement demandé est refusé avant l'envoi.
+  if (flags.environment) onlyIn(t, 'dev', 'Envoi et déploiement');
   const service = await serviceOf(fetchImpl, t, flags);
   const root = resolve(cwd);
   say(`Empaquetage de ${root}…`);

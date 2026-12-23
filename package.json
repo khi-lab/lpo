@@ -1,6 +1,6 @@
 {
   "name": "@logposeops/cli",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "description": "CLI de logposeOps : piloter projets, déploiements et variables depuis le terminal ou la CI.",
   "type": "module",
   "bin": { "lpo": "bin/lpo.mjs" },
